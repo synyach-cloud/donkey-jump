@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Ослик Джамп</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body {
+    height:100%; overflow:hidden;
+    background:#1a1a2e;
+    display:flex; justify-content:center; align-items:center;
+    font-family:sans-serif;
+    touch-action:none;
+    -webkit-user-select:none; user-select:none;
+  }
+  canvas { border-radius:12px; box-shadow:0 0 30px rgba(0,0,0,.5); max-height:100vh; max-width:100vw; }
+
+  #controls {
+    position:fixed; bottom:56px; left:0; right:0;
+    display:flex; justify-content:space-between;
+    padding:0 18px; pointer-events:none;
+  }
+  .btn {
+    width:74px; height:74px; border-radius:50%;
+    background:rgba(255,255,255,0.22);
+    border:2px solid rgba(255,255,255,0.5);
+    color:#fff; font-size:34px; line-height:74px; text-align:center;
+    pointer-events:auto;
+    -webkit-tap-highlight-color:transparent;
+    backdrop-filter:blur(4px);
+    transition:background .1s;
+  }
+  .btn.active { background:rgba(255,255,255,0.5); }
+</style>
+</head>
+<body>
+<canvas id="game" width="400" height="600"></canvas>
+
+<div id="controls">
+  <div class="btn" id="btnLeft">◀</div>
+  <div class="btn" id="btnRight">▶</div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+// --- Физика в единицах в секунду ---
+const MOVE_SPEED = 300;   // px/с
+const GRAVITY    = 1300;  // px/с²
+const JUMP_VY    = -650;  // px/с
+
+const donkey = {
+  x: W/2 - 18, y: H - 120,
+  w: 36, h: 40,
+  vx: 0, vy: -8,
+  color: '#c8a165'
+};
+
+const PLATFORM_W = 70, PLATFORM_H = 14;
+
+let platforms = [];
+let score = 0;
+let gameOver = false;
+let lastTime = performance.now();
+
+let moveLeft = false;
+let moveRight = false;
+
+const btnLeft = document.getElementById('btnLeft');
+const btnRight = document.getElementById('btnRight');
+
+function bindButton(btn, onDown, onUp) {
+  btn.addEventListener('touchstart', e => { e.preventDefault(); btn.classList.add('active'); onDown(); }, { passive:false });
+  btn.addEventListener('touchend',   e => { e.preventDefault(); btn.classList.remove('active'); onUp(); }, { passive:false });
+  btn.addEventListener('touchcancel',e => { e.preventDefault(); btn.classList.remove('active'); onUp(); }, { passive:false });
+  btn.addEventListener('mousedown', e => { e.preventDefault(); btn.classList.add('active'); onDown(); });
+  btn.addEventListener('mouseup',   e => { e.preventDefault(); btn.classList.remove('active'); onUp(); });
+  btn.addEventListener('mouseleave',e => { btn.classList.remove('active'); onUp(); });
+}
+
+bindButton(btnLeft,  () => moveLeft = true,  () => moveLeft = false);
+bindButton(btnRight, () => moveRight = true, () => moveRight = false);
+
+canvas.addEventListener('touchstart', e => {
+  if (gameOver) { reset(); e.preventDefault(); }
+}, { passive:false });
+canvas.addEventListener('mousedown', () => { if (gameOver) reset(); });
+
+let keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (gameOver && (e.key === ' ' || e.key === 'Enter')) reset();
+});
+document.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+function createPlatform(x, y, type) {
+  return { x, y, w: PLATFORM_W, h: PLATFORM_H, type: type || 'normal' };
+}
+
+function initPlatforms() {
+  platforms = [];
+  platforms.push(createPlatform(W/2 - PLATFORM_W/2, H - 80, 'normal'));
+  let y = H - 160;
+  while (y > 0) {
+    const x = Math.random() * (W - PLATFORM_W);
+    const type = Math.random() < 0.15 ? 'moving' : 'normal';
+    platforms.push(createPlatform(x, y, type));
+    y -= 70 + Math.random() * 40;
+  }
+}
+
+function reset() {
+  donkey.x = W/2 - donkey.w/2;
+  donkey.y = H - 120;
+  donkey.vx = 0;
+  donkey.vy = JUMP_VY;
+  score = 0;
+  gameOver = false;
+  moveLeft = false;
+  moveRight = false;
+  lastTime = performance.now();
+  initPlatforms();
+}
+
+function update(dt) {
+  if (gameOver) return;
+
+  // Горизонтальное движение
+  donkey.vx = 0;
+  if (moveLeft  || keys['arrowleft']  || keys['a']) donkey.vx = -MOVE_SPEED;
+  if (moveRight || keys['arrowright'] || keys['d']) donkey.vx =  MOVE_SPEED;
+
+  donkey.x += donkey.vx * dt;
+  if (donkey.x + donkey.w < 0) donkey.x = W;
+  if (donkey.x > W) donkey.x = -donkey.w;
+
+  // Гравитация
+  donkey.vy += GRAVITY * dt;
+  donkey.y += donkey.vy * dt;
+
+  // Автопрыжок: не более одного раза за кадр
+  let bounced = false;
+  if (donkey.vy > 0 && !bounced) {
+    for (const p of platforms) {
+      if (donkey.x + donkey.w > p.x && donkey.x < p.x + p.w &&
+          donkey.y + donkey.h > p.y && donkey.y + donkey.h < p.y + p.h + donkey.vy * dt + 2) {
+        donkey.vy = JUMP_VY;
+        score++;
+        bounced = true;
+        break;
+      }
+    }
+  }
+
+  // Движущиеся платформы
+  for (const p of platforms) {
+    if (p.type === 'moving') {
+      p.x += Math.sin(performance.now() / 500 + p.y) * 90 * dt;
+      p.x = Math.max(0, Math.min(W - p.w, p.x));
+    }
+  }
+
+  // Камера
+  if (donkey.y < H / 2) {
+    const diff = H / 2 - donkey.y;
+    donkey.y += diff;
+    for (const p of platforms) p.y += diff;
+    platforms = platforms.filter(p => p.y < H + 50);
+    let topY = Math.min(...platforms.map(p => p.y));
+    while (topY > -50) {
+      topY -= 70 + Math.random() * 40;
+      const x = Math.random() * (W - PLATFORM_W);
+      const type = Math.random() < 0.15 ? 'moving' : 'normal';
+      platforms.push(createPlatform(x, topY, type));
+    }
+  }
+
+  if (donkey.y > H + 50) gameOver = true;
+}
+
+function drawDonkey() {
+  const {x, y, w, h} = donkey;
+  ctx.fillStyle = donkey.color;
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 8); ctx.fill();
+  ctx.beginPath(); ctx.roundRect(x + w*0.55, y - h*0.15, w*0.5, h*0.55, 6); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x + w*0.65, y - h*0.15);
+  ctx.lineTo(x + w*0.6, y - h*0.45);
+  ctx.lineTo(x + w*0.78, y - h*0.2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x + w*0.85, y - h*0.15);
+  ctx.lineTo(x + w*0.95, y - h*0.45);
+  ctx.lineTo(x + w*0.98, y - h*0.15);
+  ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath(); ctx.arc(x + w*0.82, y - h*0.02, 2.5, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#e8d5b0';
+  ctx.beginPath(); ctx.roundRect(x + w*0.85, y + h*0.1, w*0.25, h*0.22, 4); ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath(); ctx.arc(x + w*0.95, y + h*0.18, 1.5, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = donkey.color;
+  ctx.fillRect(x + 4, y + h - 2, 6, 10);
+  ctx.fillRect(x + w - 12, y + h - 2, 6, 10);
+}
+
+function draw() {
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#87ceeb');
+  grad.addColorStop(1, '#e0f7fa');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  for (const p of platforms) {
+    ctx.fillStyle = p.type === 'moving' ? '#ff6b6b' : '#4ecdc4';
+    ctx.beginPath(); ctx.roundRect(p.x, p.y, p.w, p.h, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.roundRect(p.x + 4, p.y + 2, p.w - 8, 4, 2); ctx.fill();
+  }
+
+  drawDonkey();
+
+  ctx.fillStyle = '#222';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Прыжков: ' + score, 12, 32);
+
+  if (gameOver) {
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.fillText('Ослик упал!', W/2, H/2 - 40);
+    ctx.font = '20px sans-serif';
+    ctx.fillText('Прыжков: ' + score, W/2, H/2 + 5);
+    ctx.font = '16px sans-serif';
+    ctx.fillText('Тапни по экрану, чтобы начать заново', W/2, H/2 + 50);
+  }
+}
+
+function loop(now) {
+  const dt = Math.min((now - lastTime) / 1000, 0.05); // сек, максимум 50 мс
+  lastTime = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
